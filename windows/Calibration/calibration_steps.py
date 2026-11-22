@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------#
-# Developed by Leila Sadeghi Ardestani. Last updated 10/27/2026  #
+# Developed by Leila Sadeghi Ardestani. Last updated 11/22/2026  #
 # In case of Inquiries please contact the following email        #
 # email address :lsadeghi@ipm.ir                                 #
 # github = https://github.com/exoplanetor                        #
@@ -430,11 +430,10 @@ def apply_hot_pixel_mask(main_path):
     # =========================================================
     mask_path = main_path / "mask"
     
-    mask_files = [
-        f for f in mask_path.glob("*")
-        if f.suffix.lower() in [".fit", ".fits"]
-        and "mask" in f.name.lower()
-    ]
+    mask_files = sorted(
+        f for f in mask_path.glob("Mask_hotpixel*.fits")
+        if f.is_file()
+    )
 
     if len(mask_files) == 0:
         print("\n⚠ No hot pixel mask found in mask folder.")
@@ -568,9 +567,6 @@ def make_master_bias(path, combined_path, combined_bias_name):
 # -----------------------------
 # Create Master Dark choosing whether or not to include Bias subtraction
 # -----------------------------
-# -----------------------------
-# Create Master Dark choosing whether or not to include Bias subtraction
-# -----------------------------
 def make_master_dark(path, combined_path, combined_dark_name, master_bias=None, use_bias=False):
 
     combined_dark_file = combined_path / combined_dark_name
@@ -607,10 +603,12 @@ def make_master_dark(path, combined_path, combined_dark_name, master_bias=None, 
             )
 
         dark_list.append(ccd)
-
+    
     # -----------------------------
     # COMBINE DARKS
     # -----------------------------
+    print("Input dark 0 NaNs:", np.isnan(dark_list[0].data).sum())
+    print("Input dark 0 masked:", np.sum(dark_list[0].mask))
     combined_dark = ccdp.combine(
         dark_list,
         method='average',
@@ -622,6 +620,19 @@ def make_master_dark(path, combined_path, combined_dark_name, master_bias=None, 
         mem_limit=350e6
     )
 
+    # Preserve original pixel values at masked positions.
+    # Keep the mask itself unchanged.
+    master_mask = combined_dark.mask.copy()
+
+    combined_dark.data[master_mask] = (
+        dark_list[0].data[master_mask]
+    )
+
+    combined_dark.mask = master_mask
+
+    print("NaNs after combine:", np.isnan(combined_dark.data).sum())    
+    print("Masked after combine:", np.sum(combined_dark.mask))
+    
     combined_dark.meta['combined'] = True
     combined_dark.meta['bias_subtracted'] = use_bias
 
@@ -640,9 +651,11 @@ def make_master_dark(path, combined_path, combined_dark_name, master_bias=None, 
 # -----------------------------
 def inv_median(ccd):
 
-    med = np.nanmedian(ccd.data)
+    med = np.ma.median(
+        np.ma.array(ccd.data, mask=ccd.mask)
+    )
 
-    return 1.0 / med if med != 0 else 1.0
+    return 1.0 / med if med != 0 and np.isfinite(med) else 1.0
 # -----------------------------
 # Apply darks on Flats
 # -----------------------------
@@ -661,12 +674,17 @@ def make_dark_corrected_flats(path, combined_path, combined_dark):
         if output_file.exists():
             continue
 
+        original_data = ccd.data.copy()
+
         ccd = ccdp.subtract_dark(
             ccd,
             combined_dark,
             exposure_time='exptime',
             exposure_unit=10 * u.microsecond
         )
+
+        if ccd.mask is not None:
+            ccd.data[ccd.mask] = original_data[ccd.mask]
 
         ccd.write(output_file, overwrite=True)
 
@@ -716,6 +734,16 @@ def make_master_flat_dark_corrected(combined_path):
             mem_limit=350e6
         )
 
+        # Preserve original pixel values at masked positions.
+        # Keep the mask itself unchanged.
+        master_mask = combined_flat.mask.copy()
+
+        combined_flat.data[master_mask] = (
+            flats[0].data[master_mask]
+        )
+
+        combined_flat.mask = master_mask
+
         combined_flat.meta['combined'] = True
 
         combined_flat.write(output_file, overwrite=True)
@@ -742,6 +770,9 @@ def make_master_flat_raw(path, combined_path):
 
         med = np.nanmedian(ccd.data)
 
+        med_masked = np.ma.median(np.ma.array(ccd.data, mask=ccd.mask))
+
+        
         if med == 0 or np.isnan(med):
             continue
 
@@ -770,10 +801,21 @@ def make_master_flat_raw(path, combined_path):
             mem_limit=350e6
         )
 
+        # Preserve original pixel values at masked positions.
+        # Keep the mask itself unchanged.
+        master_mask = combined_flat.mask.copy()
+
+        combined_flat.data[master_mask] = (
+            flats[0].data[master_mask]
+        )
+
+        combined_flat.mask = master_mask
+
         combined_flat.meta['combined'] = True
 
         combined_flat.write(output_file, overwrite=True)
-
+        print("Master flat NaNs:", np.isnan(combined_flat.data).sum())
+        print("Master flat masked:", np.sum(combined_flat.mask))
         combined_flats[filt] = combined_flat
 
     return combined_flats
@@ -843,7 +885,7 @@ def build_background_library(outputs):
             continue
 
         data = outputs[name].data
-
+        
         ny, nx = data.shape
         box_size = (
             max(10, ny // 20),
@@ -871,8 +913,8 @@ def build_background_library(outputs):
                 footprint=footprint
             )
         else:
-            mask = np.zeros_like(data, dtype=bool)
-
+            mask = np.zeros_like(data, dtype=bool)      
+        
         masks_dict[name] = mask
 
         bkg = Background2D(
@@ -1108,22 +1150,31 @@ def run_calibration_pipeline(main_path, selected_mode="1", use_bias=True):
         data_exposure=float(exp) * u.second,
         exposure_unit=u.second
     )
-    
+
+    flat = combined_flats[qc_filter]
+    flat_norm_value = np.nanmean(flat.data)
+
     qc_minus_dark_div_flat = ccdp.flat_correct(
         qc_minus_dark,
-        combined_flats[qc_filter]
+        flat,
+        norm_value=flat_norm_value
     )
-    
+
+    flat_raw = combined_flats_raw[qc_filter]
+    flat_raw_norm_value = np.nanmean(flat_raw.data)
+
     qc_divide_flat_only = ccdp.flat_correct(
         qc_raw,
-        combined_flats_raw[qc_filter]
+        flat_raw,
+        norm_value=flat_raw_norm_value
     )
-    
+
     qc_minus_dark_div_flat2 = ccdp.flat_correct(
         qc_minus_dark,
-        combined_flats_raw[qc_filter]
+        flat_raw,
+        norm_value=flat_raw_norm_value
     )
-    
+
     qc_outputs = {
         'raw': qc_raw,
         'minus_dark': qc_minus_dark,
@@ -1131,7 +1182,6 @@ def run_calibration_pipeline(main_path, selected_mode="1", use_bias=True):
         'divide_flat_only': qc_divide_flat_only,
         'minus_dark_div_non-dark-reduced_flat': qc_minus_dark_div_flat2
     }
-
     # =========================================================
     # STEP 4 — BACKGROUND ONLY ON QC FRAME
     # =========================================================
@@ -1330,9 +1380,13 @@ def run_calibration_pipeline(main_path, selected_mode="1", use_bias=True):
         # -----------------------------
         if selected_mode == "minus_dark_div_flat":
 
+            flat = combined_flats[filt]
+            flat_norm_value = np.nanmean(flat.data)
+
             final = ccdp.flat_correct(
                 minus_dark,
-                combined_flats[filt]
+                flat,
+                norm_value=flat_norm_value
             )
 
         elif (
@@ -1388,10 +1442,22 @@ def run_calibration_pipeline(main_path, selected_mode="1", use_bias=True):
         # -----------------------------
         # SAVE FINAL CALIBRATED FRAME
         # -----------------------------
+        # -----------------------------
+        # SAVE FINAL CALIBRATED FRAME
+        # -----------------------------
+        print("Final finite pixels:", np.isfinite(data).sum())
+        print("Final NaNs:", np.isnan(data).sum())
+        print("Final masked pixels:", np.sum(final.mask))
+        print(
+            "NaNs outside mask:",
+            np.sum(np.isnan(data) & ~final.mask)
+        )
+
         final_ccd = CCDData(
             data,
             header=final.header,
-            unit=final.unit
+            unit=final.unit,
+            mask=final.mask
         )
 
         suffix = "_bg" if apply_bg else ""
