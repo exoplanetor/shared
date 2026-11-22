@@ -26,16 +26,19 @@ Single detector, single filter wheel, data in ADU, one observing run per folder.
 
 ## Requirements
 
-Python ≥ 3.9.
+Python ≥ 3.12.
 
-| Package | Purpose |
-|---|---|
-| `astropy` | FITS I/O, units, CCDData |
-| `ccdproc` | Bias/dark/flat combination and correction |
-| `photutils` | Source masking, background estimation |
-| `numpy`, `pandas` | Array/table handling |
-| `matplotlib` | QC plots, diagnostics |
-| `tkinter` | Frame preview windows |
+The calibration pipeline uses the following Python packages and standard-library components:
+
+| **Package** | **Version** | **Purpose** |
+|---|---:|---|
+| `astropy` | 8.0.2 | FITS I/O, units, CCDData |
+| `ccdproc` | 2.5.1 | Bias/dark/flat combination and correction |
+| `photutils` | 3.1.1 | Source detection, source masking, background estimation |
+| `numpy` | 2.5.4 | Numerical arrays and calculations |
+| `pandas` | 2.2.3 | Data tables and processing summaries |
+| `matplotlib` | 3.11.2 | QC plots and diagnostics |
+| `tkinter` | 8.6 | Frame preview windows |
 
 ```bash
 pip install astropy numpy matplotlib ccdproc photutils pandas
