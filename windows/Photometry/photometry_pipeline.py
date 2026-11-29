@@ -1,6 +1,7 @@
 import os
 import numpy as np
-
+from astropy.wcs import WCS
+from astropy.io import fits
 from config import (
     ASTROMETRY_API_KEY,
     SCALE_LOWER_ARCMIN,
@@ -18,6 +19,7 @@ from steps_photometry import (
     save_photometry_table,
     save_astrometric_image,
     get_filter_from_header,
+    perform_aperture_photometry,
     PS1_SUPPORTED_FILTERS
 )
 
@@ -224,38 +226,39 @@ def get_filter_params_from_user():
             print("Please enter a positive number.")
 
     # ---------------------------------------------------------
-    # Merge nearby detections
+    # Close-source flagging
     # ---------------------------------------------------------
 
     value = input(
-        f"Merge nearby detections? "
-        f"(y/n, default {'y' if defaults['merge_close'] else 'n'}): "
+        f"Flag nearby detections? (y/n, default y): "
     ).strip().lower()
 
-    if value in ("y", "yes"):
-        params["merge_close"] = True
-    elif value in ("n", "no"):
-        params["merge_close"] = False
+    params["flag_close"] = (
+        value not in ("n", "no")
+    )
 
-    if params["merge_close"]:
+    params["close_radius"] = defaults["merge_radius"]
+
+    if params["flag_close"]:
         while True:
             try:
                 value = input(
-                    f"Merge radius in pixels "
-                    f"(default {defaults['merge_radius']}): "
+                    f"Close-source radius in pixels "
+                    f"(default {params['close_radius']}): "
                 ).strip()
 
                 if value:
                     value = float(value)
-                    if value <= 0:
+
+                    if not np.isfinite(value) or value <= 0:
                         raise ValueError
-                    params["merge_radius"] = value
+
+                    params["close_radius"] = value
 
                 break
 
             except ValueError:
                 print("Please enter a positive number.")
-
     # ---------------------------------------------------------
     # Display selected settings
     # ---------------------------------------------------------
@@ -270,18 +273,28 @@ def get_filter_params_from_user():
     print("=" * 55)
 
     return params
-def get_astrometry_choice():
+def get_processing_mode():
     """
-    Ask whether astrometric calibration should be performed.
+    Select the processing mode.
     """
+
+    print("\nSelect processing mode:")
+    print("1 - Full Processing")
+    print("2 - Photometry-only (reuse saved WCS)")
+    print("3 - Instrumental Photometry (no calibration)")
 
     choice = input(
-        "\nPerform astrometry/WCS calibration? "
-        "(y/n, default y): "
-    ).strip().lower()
+        "\nEnter choice (1/2/3, default 1): "
+    ).strip()
 
-    return choice != "n"
+    if choice == "2":
+        return "photometry_only"
 
+    elif choice == "3":
+        return "instrumental"
+
+    else:
+        return "full"
 
 def get_astrometry_settings():
     """
@@ -475,16 +488,40 @@ def main():
             image_data=image_data
         )
 
-        if fwhm_final is None or not np.isfinite(fwhm_final):
-
-            print(
-                f"{fname}: FWHM measurement failed; "
-                f"using initial FWHM = "
-                f"{initial_fwhm_guess:.2f}px."
-            )
-
-            fwhm_final = float(initial_fwhm_guess)
-            n_fwhm_final = 0
+        
+        if (
+            fwhm_final is None
+            or not np.isfinite(fwhm_final)
+            or fwhm_final <= 0
+        ):
+            print(f"\n[WARNING] {fname}: FWHM measurement failed.")
+        
+            while True:
+                choice = input(
+                    "Choose: [1] Use estimated FWHM = 18 pixels "
+                    "[2] Skip this image: "
+                ).strip()
+        
+                if choice == "1":
+                    fwhm_final = 18.0
+                    n_fwhm_final = 0
+                    print(f"{fname}: using estimated FWHM = 18 pixels.")
+                    break
+        
+                elif choice == "2":
+                    print(f"{fname}: skipping this image.")
+                    fwhm_final = None
+                    break
+        
+                else:
+                    print("Invalid choice. Enter 1 or 2.")
+        
+            if fwhm_final is None:
+                dict_aper[fname]["sources found"] = None
+                dict_aper[fname]["fwhm"] = None
+                dict_aper[fname]["fwhm_n"] = 0
+                continue
+                
 
         else:
 
@@ -505,28 +542,81 @@ def main():
         # footprint-filtered.
         # -----------------------------------------------------
 
-        dict_aper[fname]["sources found"] = found_stars
-
+        dict_aper[fname]["sources found"] = found_stars     
         dict_aper[fname]["fwhm"] = fwhm_final
         dict_aper[fname]["fwhm_n"] = n_fwhm_final
 
         # Kept for compatibility with any later code that
         # expects this field. No additional merge is performed.
-        dict_aper[fname]["merge_radius_used"] = None
 
 
     # =========================================================
     # ASTROMETRY CHOICE
     # =========================================================
 
-    perform_astrometry = get_astrometry_choice()
-
+    processing_mode = get_processing_mode()
+    
+    perform_astrometry = processing_mode == "full"
+    
     astrometry_settings = None
-
+    print(f"\nSelected processing mode: {processing_mode}")
     if perform_astrometry:
         astrometry_settings = get_astrometry_settings()
 
-
+    # =========================================================
+    # LOAD SAVED WCS — PHOTOMETRY-ONLY MODE
+    # =========================================================
+    
+    if processing_mode == "photometry_only":
+    
+        astrometric_dir = os.path.join(
+            images_dir,
+            "astrometric_images"
+        )
+    
+        print("\nLoading saved WCS solutions...")
+    
+        for fname in dict_images.keys():
+    
+            base = os.path.splitext(fname)[0]
+    
+            wcs_path = os.path.join(
+                astrometric_dir,
+                f"{base}_wcs.fits"
+            )
+    
+            if not os.path.exists(wcs_path):
+    
+                print(
+                    f"[WARNING] Saved astrometric image not found: "
+                    f"{wcs_path}"
+                )
+    
+                dict_aper[fname]["manual_wcs"] = None
+                continue
+    
+            try:
+    
+                with fits.open(wcs_path) as hdul:
+    
+                    saved_wcs = WCS(
+                        hdul[0].header
+                    )
+    
+                dict_aper[fname]["manual_wcs"] = saved_wcs
+    
+                print(
+                    f"[INFO] Loaded saved WCS for {fname}"
+                )
+    
+            except Exception as e:
+    
+                print(
+                    f"[WARNING] Failed to load WCS for "
+                    f"{fname}: {e}"
+                )
+    
+                dict_aper[fname]["manual_wcs"] = None
     # =========================================================
     # ASTROMETRY
     # =========================================================
@@ -537,7 +627,7 @@ def main():
             select_astrometric_candidates,
             solve_with_astrometry_net_raw_upload,
             review_astrometric_candidates,
-            create_manual_wcs
+            run_manual_astrometry
         )
 
         image_names = list(dict_images.keys())
@@ -691,10 +781,10 @@ def main():
 
                 continue
 
-            wcs_solution = create_manual_wcs(
-                fname,
-                dict_images[fname],
-                reviewed_candidates
+            wcs_solution = run_manual_astrometry(
+                image_data=dict_images[fname]["clean_data"],
+                candidates=reviewed_candidates,
+                title=f"Manual astrometry: {fname}"
             )
 
             dict_aper[fname]["manual_wcs"] = wcs_solution
@@ -763,6 +853,20 @@ def main():
     print("APERTURE PHOTOMETRY")
     print("=================================================")
 
+    dict_aper = perform_aperture_photometry(
+        dict_images,
+        dict_aper,
+        effective_gain=1.0
+    )
+    filename = image_names[0]
+    table = dict_aper[filename].get("aperture phot table")
+    
+    print("\nMULTI-RADIUS PHOTOMETRY CHECK")
+#    print("Columns:", table.colnames if table is not None else "No table")
+    
+#    if table is not None:
+#        print(table[:5])
+        
     dict_aper = build_photometry_table(
         dict_images,
         dict_aper,
@@ -773,8 +877,7 @@ def main():
     # NO ASTROMETRY
     # =========================================================
 
-    if not perform_astrometry:
-
+    if processing_mode == "instrumental":
         print()
         print("=================================================")
         print("INSTRUMENTAL PHOTOMETRY")
@@ -798,9 +901,10 @@ def main():
             )
 
             aperture_radius = dict_aper[fname].get(
-                "aperture_radius_used",
+                "reference_aperture_radius",
                 None
             )
+
 
             save_photometry_table(
                 photometry_table=table,
@@ -816,31 +920,46 @@ def main():
             )
 
         # -----------------------------------------------------
-        # DISPLAY FINAL TABLES
+        # DISPLAY FIRST INSTRUMENTAL PHOTOMETRY TABLE
         # -----------------------------------------------------
 
         print()
         print("=================================================")
-        print("FINAL INSTRUMENTAL PHOTOMETRY TABLES")
+        print("FINAL INSTRUMENTAL PHOTOMETRY TABLE — FIRST FRAME")
         print("=================================================")
 
-        for fname in image_names:
+        if image_names:
+
+            fname = image_names[0]
 
             table = dict_aper[fname].get(
                 "final_aperture_phot_table"
             )
 
-            if table is None:
-                continue
+            if table is not None:
 
-            print()
-            print(fname)
-            print(table)
+                print(f"\nExample frame: {fname}")
+
+                # Show every column name
+                print("\nColumn names:")
+                print(", ".join(table.colnames))
+
+                # Show the complete table
+                print("\nPhotometry data:")
+                table.pprint(
+                    max_width=-1,
+                    max_lines=-1
+                )
+
+            else:
+                print("No photometry table available for the first frame.")
+
+        else:
+            print("No images available.")
 
         print()
         print("Pipeline complete.")
         return
-
     # =========================================================
     # ASTROMETRIC IMAGE SAVING
     # =========================================================
@@ -1041,9 +1160,44 @@ def main():
 
         calibrated_table = apply_zeropoint(
             table,
-            zp
+            zp,
+            zp_err
         )
 
+        # ----------------------------------------------------
+        # FINAL CALIBRATED COLUMN ORDER
+        # ----------------------------------------------------
+        
+        calibrated_core_columns = [
+            "x",
+            "y",
+            "RA",
+            "Dec",
+            "corrected_flux",
+            "corrected_flux_error",
+            "GC_calibrated_mag",
+            "err_GC_calibrated_mag",
+            "inst_mag",
+            "e_inst_mag",
+            "optimal_radius",
+        ]
+        
+        final_order = [
+            col
+            for col in calibrated_core_columns
+            if col in calibrated_table.colnames
+        ]
+        
+        remaining_columns = [
+            col
+            for col in calibrated_table.colnames
+            if col not in final_order
+        ]
+        
+        calibrated_table = calibrated_table[
+            final_order + remaining_columns
+        ]
+        
         dict_aper[fname][
             "calibrated_phot_table"
         ] = calibrated_table
@@ -1056,9 +1210,9 @@ def main():
             "fwhm",
             None
         )
-
+        
         aperture_radius = dict_aper[fname].get(
-            "aperture_radius_used",
+            "reference_aperture_radius",
             None
         )
 
@@ -1081,22 +1235,25 @@ def main():
         )
 
 
+
     # =========================================================
-    # DISPLAY FINAL TABLES
+    # DISPLAY FIRST FINAL PHOTOMETRY TABLE AS EXAMPLE
     # =========================================================
-    
+
     print()
     print("=================================================")
-    print("FINAL PHOTOMETRY TABLES")
+    print("FINAL PHOTOMETRY TABLE — FIRST FRAME")
     print("=================================================")
-    
-    for fname in image_names:
-    
+
+    if image_names:
+
+        fname = image_names[0]
+
         calibrated_table = dict_aper[fname].get(
             "calibrated_phot_table",
             None
         )
-    
+
         if calibrated_table is not None:
             table = calibrated_table
         else:
@@ -1104,17 +1261,18 @@ def main():
                 "final_aperture_phot_table",
                 None
             )
-    
+
         if table is not None:
-            print()
-            print(fname)
-    
+
+            print(f"\nExample frame: {fname}")
+
             display_table = table.copy()
-    
+
             if "RA" in display_table.colnames and "Dec" in display_table.colnames:
+
                 from astropy.coordinates import Angle
                 import astropy.units as u
-    
+
                 display_table["RA"] = [
                     Angle(value, unit=u.deg).to_string(
                         unit=u.hourangle,
@@ -1124,7 +1282,7 @@ def main():
                     )
                     for value in table["RA"]
                 ]
-    
+
                 display_table["Dec"] = [
                     Angle(value, unit=u.deg).to_string(
                         sep=":",
@@ -1134,8 +1292,25 @@ def main():
                     )
                     for value in table["Dec"]
                 ]
-    
-            print(display_table)
+
+            # Show every column name without truncation
+            print("\nColumn names:")
+            print(", ".join(display_table.colnames))
+
+            # Show the complete table with all columns
+            print("\nPhotometry data:")
+            
+            display_table.pprint(
+                max_width=2000,
+                max_lines=-1
+            )
+
+        else:
+            print("No final photometry table available for the first frame.")
+
+    else:
+        print("No images available.")
+
 
     # =========================================================
     # FINAL SUMMARY
