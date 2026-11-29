@@ -20,8 +20,8 @@ def select_astrometric_candidates(
     # ---------------------------------
     # Extract positions
     # ---------------------------------
-    x = np.array(sources["xcentroid"])
-    y = np.array(sources["ycentroid"])
+    x = np.array(sources["x_centroid"])
+    y = np.array(sources["y_centroid"])
     flux = (
         np.array(sources["flux"])
         if "flux" in sources.colnames
@@ -41,8 +41,8 @@ def select_astrometric_candidates(
     sources = sources[good]
     if len(sources) == 0:
         return None
-    x = np.array(sources["xcentroid"])
-    y = np.array(sources["ycentroid"])
+    x = np.array(sources["x_centroid"])
+    y = np.array(sources["y_centroid"])
     flux = np.array(sources["flux"])
     # ---------------------------------
     # Merge duplicate detections
@@ -110,8 +110,8 @@ def select_astrometric_candidates(
     # ---------------------------------
     
     flux = np.asarray(sources["flux"])
-    x = np.asarray(sources["xcentroid"])
-    y = np.asarray(sources["ycentroid"])
+    x = np.asarray(sources["x_centroid"])
+    y = np.asarray(sources["y_centroid"])
     
     height, width = image_shape
     
@@ -186,8 +186,8 @@ def show_astrometric_candidates(
         vmin=vmin,
         vmax=vmax
     )
-    x = candidates["xcentroid"]
-    y = candidates["ycentroid"]
+    x = candidates["x_centroid"]
+    y = candidates["y_centroid"]
     plt.scatter(
         x,
         y,
@@ -222,8 +222,8 @@ def _prompt_single_star_coords(candidates, i):
     """
     print(
         f"Star {i+1}: "
-        f"x={candidates['xcentroid'][i]:.2f}, "
-        f"y={candidates['ycentroid'][i]:.2f}"
+        f"x={candidates['x_centroid'][i]:.2f}, "
+        f"y={candidates['y_centroid'][i]:.2f}"
     )
     while True:
         ra = input("RA: ").strip()
@@ -266,8 +266,8 @@ def enter_star_coordinates(candidates, min_stars=3):
         print("\n--- Entered coordinates ---")
         for i in range(n):
             print(
-                f"{i + 1}: x={candidates['xcentroid'][i]:.2f}, "
-                f"y={candidates['ycentroid'][i]:.2f}  ->  "
+                f"{i + 1}: x={candidates['x_centroid'][i]:.2f}, "
+                f"y={candidates['y_centroid'][i]:.2f}  ->  "
                 f"RA={entries[i][0]}, Dec={entries[i][1]}"
             )
         confirm = input("\nConfirm these entries? (y/n): ").strip().lower()
@@ -303,8 +303,8 @@ def create_manual_wcs(
         sky_coords
 ):
     xy = (
-        np.array(candidates["xcentroid"]),
-        np.array(candidates["ycentroid"])
+        np.array(candidates["x_centroid"]),
+        np.array(candidates["y_centroid"])
     )
     wcs = fit_wcs_from_points(
         xy,
@@ -325,8 +325,8 @@ def check_manual_wcs_fit(wcs, candidates, sky_coords):
     array, rms_arcsec is the overall root-mean-square residual.
     """
     predicted = wcs.pixel_to_world(
-        candidates["xcentroid"],
-        candidates["ycentroid"]
+        candidates["x_centroid"],
+        candidates["y_centroid"]
     )
     residuals_arcsec = predicted.separation(sky_coords).to(u.arcsec).value
     rms_arcsec = float(np.sqrt(np.mean(residuals_arcsec ** 2)))
@@ -424,8 +424,8 @@ def review_astrometric_candidates(
         for i in range(len(candidates)):
             print(
                 f"{i + 1}: id={candidates['id'][i]}, "
-                f"x={candidates['xcentroid'][i]:.2f}, "
-                f"y={candidates['ycentroid'][i]:.2f}, "
+                f"x={candidates['x_centroid'][i]:.2f}, "
+                f"y={candidates['y_centroid'][i]:.2f}, "
                 f"flux={candidates['flux'][i]:.1f}"
             )
 
@@ -473,8 +473,8 @@ def get_position_hint_from_user(image_data, candidates, title="Identify one star
     print("\nCandidate stars:")
     for i in range(len(candidates)):
         print(
-            f"{i + 1}: x={candidates['xcentroid'][i]:.2f}, "
-            f"y={candidates['ycentroid'][i]:.2f}"
+            f"{i + 1}: x={candidates['x_centroid'][i]:.2f}, "
+            f"y={candidates['y_centroid'][i]:.2f}"
         )
 
     choice = input("\nWhich star number do you want to identify? ").strip()
@@ -488,7 +488,7 @@ def get_position_hint_from_user(image_data, candidates, title="Identify one star
         print("Invalid selection.")
         return None
 
-    print(f"\nStar {pos + 1}: x={candidates['xcentroid'][pos]:.2f}, y={candidates['ycentroid'][pos]:.2f}")
+    print(f"\nStar {pos + 1}: x={candidates['x_centroid'][pos]:.2f}, y={candidates['y_centroid'][pos]:.2f}")
     print("RA format: HH:MM:SS.ss")
     print("Dec format: +/-DD:MM:SS.s")
     ra = input("RA: ").strip()
@@ -551,7 +551,7 @@ def solve_with_astrometry_net(
     Uses the x/y positions we already detected (faster than sending
     the whole image, since it skips astrometry.net's own detection step).
 
-    sources : Table with 'xcentroid', 'ycentroid', ideally 'flux'
+    sources : Table with 'x_centroid', 'y_centroid', ideally 'flux'
     image_shape : (height, width) of the image
     api_key : your nova.astrometry.net API key
     scale_lower_arcmin, scale_upper_arcmin : expected field-of-view width
@@ -572,8 +572,8 @@ def solve_with_astrometry_net(
         return None
 
     height, width = image_shape
-    x = np.asarray(sources["xcentroid"])
-    y = np.asarray(sources["ycentroid"])
+    x = np.asarray(sources["x_centroid"])
+    y = np.asarray(sources["y_centroid"])
     flux = (
         np.asarray(sources["flux"])
         if "flux" in sources.colnames
