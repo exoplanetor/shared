@@ -187,16 +187,54 @@ def compute_zeropoint(matched_table, sigma=3.0):
     return zp, zp_sigma, n_used
 
 
-def apply_zeropoint(photometry_table, zp):
-    """
-    Add a 'real_mag' column to a photometry table using the given
-    zero-point: real_mag = inst_mag + zp.
 
-    Does nothing (returns table unchanged) if zp is None.
+
+def apply_zeropoint(photometry_table, zp, zp_sigma=None):
     """
-    if zp is None:
-        print("No zero-point available — 'real_mag' not added.")
+    Apply the image zero-point and propagate the magnitude uncertainty.
+
+    Creates:
+        GC_calibrated_mag
+        err_GC_calibrated_mag
+
+    Removes the old real_mag column after replacing it.
+    """
+
+    if zp is None or not np.isfinite(zp):
+        print("No valid zero-point available — calibrated magnitudes not added.")
         return photometry_table
 
-    photometry_table["real_mag"] = photometry_table["inst_mag"] + zp
+    if "inst_mag" not in photometry_table.colnames:
+        raise ValueError("Photometry table has no inst_mag column.")
+
+    # Calibrated magnitude
+    inst_mag = np.asarray(photometry_table["inst_mag"], dtype=float)
+    photometry_table["GC_calibrated_mag"] = inst_mag + float(zp)
+
+    # Propagate instrumental and zero-point uncertainties
+    if (
+        "e_inst_mag" in photometry_table.colnames
+        and zp_sigma is not None
+        and np.isfinite(zp_sigma)
+        and zp_sigma >= 0
+    ):
+        inst_err = np.asarray(photometry_table["e_inst_mag"], dtype=float)
+
+        photometry_table["err_GC_calibrated_mag"] = np.hypot(
+            inst_err, float(zp_sigma)
+        )
+    else:
+        # Do not pretend the zero-point uncertainty is zero.
+        photometry_table["err_GC_calibrated_mag"] = np.full(
+            len(photometry_table), np.nan
+        )
+        print(
+            "Warning: calibrated magnitude uncertainty could not be "
+            "fully calculated; storing NaN."
+        )
+
+    # Remove the old column name if it exists
+    if "real_mag" in photometry_table.colnames:
+        photometry_table.remove_column("real_mag")
+
     return photometry_table
